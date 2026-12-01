@@ -1,0 +1,2 @@
+run_timestamp,file_name,rows_read,rows_loaded,rows_set_aside,time_taken_sec
+2026-12-01 13:00:22.222444,VUVL_dockets_2025_11.csv,2356,1878,478,0.571
