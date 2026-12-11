@@ -1,8 +1,8 @@
 """CivicPulse Phase 1 — VUVL Power Restoration & SLA Streamlit Dashboard (Week 3).
 
 Integrates `measures.py` (PR #6, merged on `main`) with `civicpulse.duckdb`
-(`clean_dockets`, `rejects`, `duplicate_audit`), `VUVL_dockets_targets.csv`,
-`run_log.csv`, and `rejects_summary.csv`.
+or `data/warehouse/*.parquet` (`clean_dockets`, `rejects`, `duplicate_audit`),
+`VUVL_dockets_targets.csv`, `run_log.csv`, and `rejects_summary.csv`.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ except ImportError:
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = Path(os.getenv("CIVICPULSE_DB_PATH", BASE_DIR / "civicpulse.duckdb"))
 RAW_DIR = Path(os.getenv("CIVICPULSE_RAW_DIR", BASE_DIR / "data"))
+WAREHOUSE_DIR = Path(os.getenv("CIVICPULSE_WAREHOUSE_DIR", BASE_DIR / "data" / "warehouse"))
 _DEFAULT_TARGETS = (
     BASE_DIR / "VUVL_dockets_targets.csv"
     if (BASE_DIR / "VUVL_dockets_targets.csv").exists()
@@ -53,30 +54,32 @@ st.set_page_config(
 
 
 @st.cache_data(ttl=300)
-def load_duckdb_data(db_path: Path) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    if not db_path.exists():
-        return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
+def load_warehouse_data(
+    db_path: Path,
+    warehouse_dir: Path,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    clean_df = pd.DataFrame()
+    rejects_df = pd.DataFrame()
+    dup_df = pd.DataFrame()
 
-    con = duckdb.connect(str(db_path), read_only=True)
-    try:
-        tables = {row[0] for row in con.execute("SHOW TABLES").fetchall()}
-        clean_df = (
-            con.execute("SELECT * FROM clean_dockets").fetchdf()
-            if "clean_dockets" in tables
-            else pd.DataFrame()
-        )
-        rejects_df = (
-            con.execute("SELECT * FROM rejects").fetchdf()
-            if "rejects" in tables
-            else pd.DataFrame()
-        )
-        dup_df = (
-            con.execute("SELECT * FROM duplicate_audit").fetchdf()
-            if "duplicate_audit" in tables
-            else pd.DataFrame()
-        )
-    finally:
-        con.close()
+    if db_path.exists():
+        con = duckdb.connect(str(db_path), read_only=True)
+        try:
+            tables = {row[0] for row in con.execute("SHOW TABLES").fetchall()}
+            if "clean_dockets" in tables:
+                clean_df = con.execute("SELECT * FROM clean_dockets").fetchdf()
+            if "rejects" in tables:
+                rejects_df = con.execute("SELECT * FROM rejects").fetchdf()
+            if "duplicate_audit" in tables:
+                dup_df = con.execute("SELECT * FROM duplicate_audit").fetchdf()
+        finally:
+            con.close()
+    elif (warehouse_dir / "clean_dockets.parquet").exists():
+        clean_df = pd.read_parquet(warehouse_dir / "clean_dockets.parquet")
+        if (warehouse_dir / "rejects.parquet").exists():
+            rejects_df = pd.read_parquet(warehouse_dir / "rejects.parquet")
+        if (warehouse_dir / "duplicate_audit.parquet").exists():
+            dup_df = pd.read_parquet(warehouse_dir / "duplicate_audit.parquet")
 
     for col in ("logged_ts", "closed_ts"):
         if col in clean_df.columns:
@@ -181,15 +184,15 @@ def main() -> None:
             "ensure `measures.py` from `main` is in the project root to use the official team metrics."
         )
 
-    clean_df, rejects_df, dup_df = load_duckdb_data(DB_PATH)
+    clean_df, rejects_df, dup_df = load_warehouse_data(DB_PATH, WAREHOUSE_DIR)
     targets_df = load_csv_if_exists(TARGETS_PATH)
     run_log_df = load_csv_if_exists(RUN_LOG_PATH)
     rejects_summary_df = load_csv_if_exists(REJECTS_SUMMARY_PATH)
 
     if clean_df.empty:
         st.error(
-            f"No `clean_dockets` data found at `{DB_PATH}`. "
-            "Run `python load_month.py --all` first to populate `civicpulse.duckdb`."
+            f"No `clean_dockets` data found at `{DB_PATH}` or `{WAREHOUSE_DIR / 'clean_dockets.parquet'}`. "
+            "Run `python load_month.py --all` locally or upload `data/warehouse/*.parquet`."
         )
         st.stop()
 
